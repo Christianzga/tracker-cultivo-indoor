@@ -1,0 +1,14 @@
+# Base de datos local (¡No subir para no perder/exponer el historial!)
+cultivo.db
+
+# Archivos temporales de Python
+__pycache__/
+*.pyc
+
+# Entornos virtuales (si usas)
+venv/
+env/
+.venv/
+
+# Configuración de Streamlit local
+.streamlit/
