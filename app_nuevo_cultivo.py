@@ -14,7 +14,6 @@ DB_NAME = "cultivo.db"
 def init_db():
     conn = sqlite3.connect(DB_NAME)
     c = conn.cursor()
-    
     c.execute('''CREATE TABLE IF NOT EXISTS configuracion (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     cepa TEXT,
@@ -33,7 +32,6 @@ def init_db():
                     maceta TEXT,
                     fecha TEXT,
                     etapa TEXT,
-                    vpd_ideal TEXT,
                     vol_recomendado TEXT,
                     agua_in REAL,
                     ph_in REAL,
@@ -43,10 +41,7 @@ def init_db():
                     ph_out TEXT,
                     ppm_out TEXT,
                     lechosos INTEGER,
-                    ambar INTEGER,
-                    temperatura REAL,
-                    humedad REAL,
-                    vpd_calc REAL)''')
+                    ambar INTEGER)''')
     conn.commit()
     conn.close()
 
@@ -88,40 +83,47 @@ def cargar_configuracion():
 def insertar_o_actualizar_riego(datos):
     conn = sqlite3.connect(DB_NAME)
     c = conn.cursor()
-    
     c.execute("SELECT id FROM riegos WHERE maceta=? AND fecha=?", (datos["maceta"], str(datos["fecha"])))
     row = c.fetchone()
     
     if row:
         c.execute('''UPDATE riegos SET 
-                     etapa=?, vpd_ideal=?, vol_recomendado=?, agua_in=?, ph_in=?, ppm_in=?, 
+                     etapa=?, vol_recomendado=?, agua_in=?, ph_in=?, ppm_in=?, 
                      hubo_drenaje=?, drenaje_l=?, ph_out=?, ppm_out=?, lechosos=?, ambar=?
                      WHERE id=?''',
-                  (datos["etapa"], datos["vpd_ideal"], datos["vol_recomendado"],
-                   datos["agua_in"], datos["ph_in"], datos["ppm_in"], datos["hubo_drenaje"],
-                   str(datos["drenaje_l"]), str(datos["ph_out"]), str(datos["ppm_out"]), 
-                   datos["lechosos"], datos["ambar"], row[0]))
+                  (datos["etapa"], datos["vol_recomendado"], datos["agua_in"], datos["ph_in"], datos["ppm_in"], datos["hubo_drenaje"],
+                   str(datos["drenaje_l"]), str(datos["ph_out"]), str(datos["ppm_out"]), datos["lechosos"], datos["ambar"], row[0]))
     else:
-        c.execute('''INSERT INTO riegos (maceta, fecha, etapa, vpd_ideal, vol_recomendado, agua_in, ph_in, ppm_in, hubo_drenaje, drenaje_l, ph_out, ppm_out, lechosos, ambar)
+        c.execute('''INSERT INTO riegos (maceta, fecha, etapa, vol_recomendado, agua_in, ph_in, ppm_in, hubo_drenaje, drenaje_l, ph_out, ppm_out, lechosos, ambar)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                  (datos["maceta"], str(datos["fecha"]), datos["etapa"], datos["vpd_ideal"], datos["vol_recomendado"],
-                   datos["agua_in"], datos["ph_in"], datos["ppm_in"], datos["hubo_drenaje"],
+                  (datos["maceta"], str(datos["fecha"]), datos["etapa"], datos["vol_recomendado"], datos["agua_in"], datos["ph_in"], datos["ppm_in"], datos["hubo_drenaje"],
                    str(datos["drenaje_l"]), str(datos["ph_out"]), str(datos["ppm_out"]), datos["lechosos"], datos["ambar"]))
-    
     conn.commit()
     conn.close()
 
 def cargar_historial_maceta(nombre_maceta):
     conn = sqlite3.connect(DB_NAME)
-    query = "SELECT fecha, etapa, vpd_ideal, vol_recomendado, agua_in, ph_in, ppm_in, drenaje_l, ph_out, ppm_out, lechosos, ambar FROM riegos WHERE maceta = ? ORDER BY fecha ASC"
+    query = "SELECT fecha, etapa, vol_recomendado, agua_in, ph_in, ppm_in, drenaje_l, ph_out, ppm_out, lechosos, ambar FROM riegos WHERE maceta = ? ORDER BY fecha ASC"
     df = pd.read_sql_query(query, conn, params=(nombre_maceta,))
     conn.close()
-    df.columns = ["Fecha", "Etapa", "VPD Ideal", "Vol. Recomendado", "Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar"]
+    df.columns = ["Fecha", "Etapa", "Vol. Recomendado", "Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar"]
     return df
 
 init_db()
 
-# --- ALGORITMOS AGRONÓMICOS Y NUTRICIONALES ---
+# --- ALGORITMOS CRÍTICOS Y PLANIFICACIÓN ---
+def generar_lista_dias_riego(max_dias=150):
+    dias_lista = []
+    dia = 0
+    while dia <= max_dias:
+        dias_lista.append(dia)
+        if dia <= 23: dia += 3
+        elif dia <= 70: dia += 4
+        else: dia += 7
+    return dias_lista
+
+DIAS_RIEGO_MAESTRA = generar_lista_dias_riego()
+
 def obtener_info_semana(fecha_evaluacion, f_germ, f_pistilos_calc):
     if fecha_evaluacion < f_pistilos_calc:
         sem = ((fecha_evaluacion - f_germ).days // 7) + 1
@@ -178,7 +180,6 @@ def calcular_compensacion(df_registros, fecha_evaluacion, f_germ):
     try:
         agua_str = str(ultimo["Agua In (L)"]).replace(" L", "").replace(",", ".").strip()
         agua_in = float(agua_str) if agua_str not in ["-", "N/A", ""] else 0.0
-        
         dren_str = str(ultimo["Drenaje (L)"]).replace(" L", "").replace(",", ".").strip()
         dren_out = float(dren_str) if dren_str not in ["-", "N/A", ""] else 0.0
         
@@ -186,122 +187,77 @@ def calcular_compensacion(df_registros, fecha_evaluacion, f_germ):
             drenaje_ideal = agua_in * 0.10
             if dren_out < drenaje_ideal:
                 return round(drenaje_ideal - dren_out, 2)
-    except Exception:
-        pass
+    except Exception: pass
     return 0.0
 
-def obtener_valores_ideales_tierra(etapa, l_maceta, dias_germ=0, compensacion=0.0):
+def obtener_valores_ideales_tierra(etapa, l_maceta, dias_germ=0, compensacion=0.0, es_fert=True):
     vol_base = obtener_volumen_base(dias_germ)
     vol_final = vol_base + compensacion
-    
-    if vol_final < 1.0:
-        vol_txt = f"{vol_final:.2f} L ({int(vol_final * 1000)} ml)"
-    else:
-        vol_txt = f"{vol_final:.2f} L"
+    vol_txt = f"{vol_final:.2f} L ({int(vol_final * 1000)} ml)" if vol_final < 1.0 else f"{vol_final:.2f} L"
 
-    nota_comp = f" ➕ (Se sumaron {int(compensacion*1000)}ml para forzar el drenaje faltante)" if compensacion > 0 else ""
+    nota_comp = f" ➕ (Se sumaron {int(compensacion*1000)}ml por déficit en drenaje previo)" if compensacion > 0 else ""
 
-    if dias_germ <= 21: 
-        nota_rad = "Riego perimetral leve (10-15cm del tallo) para expandir raíces."
-    elif dias_germ <= 24: 
-        nota_rad = "Expansión radicular. Riega buscando los bordes." + nota_comp
-    elif dias_germ <= 49: 
-        nota_rad = "Raíces establecidas. Busca siempre un 10% de drenaje." + nota_comp
-    elif dias_germ <= 64: 
-        nota_rad = "Alta demanda hídrica. Pico de consumo radicular." + nota_comp
-    else: 
-        nota_rad = "Fase de máxima absorción y cargas hídricas pesadas." + nota_comp
+    if dias_germ <= 21: nota_rad = "Riego perimetral leve (10-15cm del tallo) para expandir raíces."
+    elif dias_germ <= 24: nota_rad = "Expansión radicular. Riega buscando los bordes."
+    elif dias_germ <= 49: nota_rad = "Raíces establecidas. Busca siempre un 10% de drenaje hídrico de salida."
+    elif dias_germ <= 64: nota_rad = "Alta demanda hídrica en floración. Pico de absorción radicular."
+    else: nota_rad = "Fase de máxima absorción y cargas de lavado pesadas."
 
     referencias = {
-        "Plántula": {"temp_ideal": "24 - 26", "hr_ideal": "65 - 75", "ph_in": "6.0 - 6.2", "ppm_in": "150 - 250", "ph_out": "N/A", "ppm_out": "N/A", "vol_txt": vol_txt, "nota": "Riego localizado. Cero drenaje."},
+        "Plántula": {"temp_ideal": "24 - 26", "hr_ideal": "65 - 75", "ph_in": "6.0 - 6.2", "ppm_in": "150 - 250", "ph_out": "N/A", "ppm_out": "N/A", "vol_txt": vol_txt, "nota": "Riego localizado. Cero drenaje hídrico."},
         "Vegetativo": {"temp_ideal": "24 - 28", "hr_ideal": "55 - 65", "ph_in": "6.2 - 6.4", "ppm_in": "400 - 600", "ph_out": "6.2 - 6.6", "ppm_out": "± 15% del In", "vol_txt": vol_txt, "nota": nota_rad},
-        "Transición/Estiramiento": {"temp_ideal": "23 - 26", "hr_ideal": "55 - 60", "ph_in": "6.2 - 6.5", "ppm_in": "600 - 800", "ph_out": "6.2 - 6.6", "ppm_out": "Similar al In", "vol_txt": vol_txt, "nota": "Evita picos de calor extremo durante el estiramiento." + nota_comp},
-        "Floración Base": {"temp_ideal": "22 - 26", "hr_ideal": "45 - 55", "ph_in": "6.2 - 6.5", "ppm_in": "800 - 1000", "ph_out": "6.2 - 6.6", "ppm_out": "+10% a 15% del In", "vol_txt": vol_txt, "nota": "Baja la humedad para prevenir Botrytis en los cogollos." + nota_comp},
-        "Maduración / Tricomas": {"temp_ideal": "20 - 24", "hr_ideal": "40 - 50", "ph_in": "6.2 - 6.5", "ppm_in": "500 - 700", "ph_out": "6.2 - 6.6", "ppm_out": "Estable", "vol_txt": vol_txt, "nota": "Temperaturas bajas y aire seco fuerzan más producción de resina." + nota_comp},
-        "Lavado de Raíces": {"temp_ideal": "20 - 24", "hr_ideal": "40 - 50", "ph_in": "6.0 - 6.3", "ppm_in": "0 - 100", "ph_out": "6.0 - 6.4", "ppm_out": "Descenso Drástico", "vol_txt": vol_txt, "nota": "Lixiviación masiva con agua pura." + nota_comp}
+        "Transición/Estiramiento": {"temp_ideal": "23 - 26", "hr_ideal": "55 - 60", "ph_in": "6.2 - 6.5", "ppm_in": "600 - 800", "ph_out": "6.2 - 6.6", "ppm_out": "Similar al In", "vol_txt": vol_txt, "nota": "Evita picos de calor extremo durante el estiramiento vegetativo."},
+        "Floración Base": {"temp_ideal": "22 - 26", "hr_ideal": "45 - 55", "ph_in": "6.2 - 6.5", "ppm_in": "800 - 1000", "ph_out": "6.2 - 6.6", "ppm_out": "+10% a 15% del In", "vol_txt": vol_txt, "nota": "Baja la humedad relativa para prevenir problemas sanitarios hídricos."},
+        "Maduración / Tricomas": {"temp_ideal": "20 - 24", "hr_ideal": "40 - 50", "ph_in": "6.2 - 6.5", "ppm_in": "500 - 700", "ph_out": "6.2 - 6.6", "ppm_out": "Estable", "vol_txt": vol_txt, "nota": "Temperaturas más frescas y aire seco estimulan la resina."},
+        "Lavado de Raíces": {"temp_ideal": "20 - 24", "hr_ideal": "40 - 50", "ph_in": "6.0 - 6.3", "ppm_in": "0 - 100", "ph_out": "6.0 - 6.4", "ppm_out": "Descenso Drástico", "vol_txt": vol_txt, "nota": "Lixiviación profunda solo con agua elemental pura."}
     }
-    return referencias.get(etapa)
+    
+    ref = referencias.get(etapa)
+    
+    # Ajuste Dinámico de PPM si es un día de solo Agua + Cal-Mag
+    if not es_fert and etapa != "Lavado de Raíces" and etapa != "Plántula":
+        ref["ppm_in"] = "150 - 250"
+        
+    return ref
 
-def obtener_receta_nutrientes(etapa_str, semana_num, volumen_l):
+def obtener_receta_nutrientes(etapa_str, semana_num, volumen_l, es_fert):
     receta_base = {}
-    if etapa_str == "Veg":
-        if semana_num == 1 or semana_num == 2:
-            receta_base = {"Cal-Mag": 0.5, "Raizer": 0.5}
-        elif semana_num == 3:
-            receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.75, "Wonderland B": 0.75, "Wonderland C": 0.5, "Algae Plus": 0.25}
-        elif semana_num == 4:
-            receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.75, "Wonderland B": 0.75, "Wonderland C": 0.5, "Algae Plus": 0.33}
-        else: # Semana 5+ Veg
-            receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.75, "Wonderland B": 0.75, "Wonderland C": 0.5, "Algae Plus": 0.3, "Six Shoot": 0.5}
-    else: # Flora
-        if semana_num == 1:
-            receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.5, "Wonderland B": 1.0, "Wonderland C": 0.73, "Algae Plus": 0.73, "Sugar Algae": 0.5, "Delta 9": 0.73}
-        elif semana_num == 2:
-            receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.5, "Wonderland B": 1.0, "Wonderland C": 0.75, "Algae Plus": 0.75, "Sugar Algae": 0.5}
-        elif semana_num == 3:
-            receta_base = {"Cal-Mag": 0.5, "Wonderland B": 1.24, "Wonderland C": 1.0, "Sugar Algae": 0.5, "Delta 9": 0.72, "Wonder Candy": 0.5}
-        elif semana_num == 4:
-            receta_base = {"Cal-Mag": 0.5, "Wonderland B": 1.23, "Wonderland C": 1.0, "Sugar Algae": 0.5, "Bloom": 0.28, "Wonder Candy": 0.5}
-        elif 5 <= semana_num <= 7:
-            receta_base = {"Cal-Mag": 0.5, "Wonderland B": 1.25, "Wonderland C": 1.0, "Sugar Algae": 0.5, "Bloom": 0.35, "Wonder Candy": 0.5}
-        elif 8 <= semana_num <= 9:
-            receta_base = {"Cal-Mag": 0.5, "Wonderland C": 1.2, "Sugar Algae": 0.4, "Wonder Candy": 0.75}
-        else: # Semana 10+ Lavado
-            receta_base = {"Solo Agua (Lavado de Raíces)": 0}
+    if not es_fert:
+        receta_base = {"Cal-Mag": 0.5}
+    else:
+        if etapa_str == "Veg":
+            if semana_num <= 2: receta_base = {"Cal-Mag": 0.5, "Raizer": 0.5}
+            elif semana_num == 3: receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.75, "Wonderland B": 0.75, "Algae Plus": 0.5, "Sugar Algae": 0.25}
+            elif semana_num == 4: receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.75, "Wonderland B": 0.75, "Algae Plus": 0.33}
+            else: receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.75, "Wonderland B": 0.75, "Algae Plus": 0.3, "Six Shoot": 0.5}
+        else:
+            if semana_num == 1: receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.5, "Wonderland B": 1.0, "Wonderland C": 0.73, "Algae Plus": 0.73, "Sugar Algae": 0.5, "Delta 9": 0.73}
+            elif semana_num == 2: receta_base = {"Cal-Mag": 0.5, "Wonderland A": 0.5, "Wonderland B": 1.0, "Wonderland C": 0.75, "Algae Plus": 0.75, "Sugar Algae": 0.5}
+            elif semana_num == 3: receta_base = {"Cal-Mag": 0.5, "Wonderland B": 1.24, "Wonderland C": 1.0, "Sugar Algae": 0.5, "Delta 9": 0.72, "Wonder Candy": 0.5}
+            elif semana_num == 4: receta_base = {"Cal-Mag": 0.5, "Wonderland B": 1.23, "Wonderland C": 1.0, "Sugar Algae": 0.5, "Bloom": 0.28, "Wonder Candy": 0.5}
+            elif 5 <= semana_num <= 7: receta_base = {"Cal-Mag": 0.5, "Wonderland B": 1.25, "Wonderland C": 1.0, "Sugar Algae": 0.5, "Bloom": 0.35, "Wonder Candy": 0.5}
+            elif 8 <= semana_num <= 9: receta_base = {"Cal-Mag": 0.5, "Wonderland C": 1.2, "Sugar Algae": 0.4, "Wonder Candy": 0.75}
+            else: receta_base = {"Solo Agua (Flush)": 0}
 
     mezcla_final = {}
     for producto, ratio in receta_base.items():
-        if ratio == 0:
-            mezcla_final[producto] = "Solo Agua"
-        else:
-            ml_totales = ratio * volumen_l
-            mezcla_final[producto] = f"{ml_totales:.2f} ml"
-            
+        if ratio == 0: mezcla_final[producto] = "Solo Agua"
+        else: mezcla_final[producto] = f"{(ratio * volumen_l):.2f} ml"
     return mezcla_final
 
-def generar_dias_riego(max_dias=120):
-    dias = set()
-    dia = 0
-    while dia <= max_dias:
-        dias.add(dia)
-        if dia <= 23: dia += 3
-        elif dia <= 70: dia += 4
-        else: dia += 7
-    return dias
-
-# --- FORMATOS Y ESTILOS ---
-def aplicar_formato_unidades(val, col):
+def formatear_con_comas(val, col):
     if val == "-" or pd.isnull(val) or val == "N/A" or val == "": return "-"
     try:
-        v = float(val)
+        v = float(str(val).replace(" pH", "").replace(" PPM", "").replace(" L", "").replace(" %", "").replace(",", "."))
         v_str = f"{int(v)}" if v.is_integer() else f"{v:.1f}".replace(".", ",")
         if "pH" in col: return f"{v_str} pH"
         elif "PPM" in col: return f"{v_str} PPM"
-        elif "Agua" in col or "Drenaje" in col: return f"{v_str} L"
+        elif "L" in col or "Agua" in col or "Drenaje" in col: return f"{v_str} L"
         elif "%" in col: return f"{v_str} %"
         return v_str
-    except ValueError:
-        return val
+    except ValueError: return val
 
-def colorear_estado(val, parametro):
-    if val == "-" or pd.isnull(val) or val == "": return ''
-    try:
-        limpio = str(val).replace(" pH", "").replace(" %", "").replace(",", ".").strip()
-        v = float(limpio)
-        if parametro == "pH In":
-            if 6.1 <= v <= 6.5: return 'background-color: rgba(0, 255, 0, 0.15); color: #00ff00;'
-            else: return 'background-color: rgba(255, 0, 0, 0.15); color: #ff0000;'
-        elif parametro == "% Lechosos":
-            if v >= 90: return 'background-color: rgba(0, 255, 0, 0.3); font-weight: bold;'
-    except: pass
-    
-    # Resaltar la columna PPM Ideal como un botón para indicar que tiene Tooltip interactivo
-    if parametro == "PPM Ideal" and val != "-" and val != "N/A":
-        return 'background-color: rgba(0, 150, 255, 0.2); font-weight: bold; cursor: help; border: 1px solid #0096FF;'
-        
-    return ''
-
-def generar_calendario_maestro(f_germ, f_pistilos_real, df_registros, l_maceta, dias_flora_banco):
+def generar_dataframe_maestro(f_germ, f_pistilos_real, df_registros, l_maceta, dias_flora_banco):
     f_pistilos_calc = f_pistilos_real if f_pistilos_real else f_germ + timedelta(days=35)
     fecha_corte = f_pistilos_calc + timedelta(days=dias_flora_banco)
     fecha_fin = max(fecha_corte, date.today() + timedelta(days=7))
@@ -309,65 +265,130 @@ def generar_calendario_maestro(f_germ, f_pistilos_real, df_registros, l_maceta, 
     
     df_cal = pd.DataFrame({"Fecha": rango_fechas})
     df_cal["Día #"] = (df_cal["Fecha"] - f_germ).apply(lambda x: x.days)
-    dias_riego = generar_dias_riego((fecha_fin - f_germ).days)
     
     def obtener_semana(row):
         fecha = row["Fecha"]
-        if fecha < f_pistilos_calc:
-            sem = ((fecha - f_germ).days // 7) + 1
-            return f"Sem {sem} (Veg)"
-        else:
-            sem = ((fecha - f_pistilos_calc).days // 7) + 1
-            return f"Sem {sem} (Flora)"
+        if fecha < f_pistilos_calc: return f"Sem {(((fecha - f_germ).days // 7) + 1)} (Veg)"
+        else: return f"Sem {(((fecha - f_pistilos_calc).days // 7) + 1)} (Flora)"
             
     df_cal["Semana"] = df_cal.apply(obtener_semana, axis=1)
     df_cal["Compensacion"] = df_cal["Fecha"].apply(lambda f: calcular_compensacion(df_registros, f, f_germ))
     
-    df_cal["Etapa Proyectada"] = df_cal.apply(lambda r: calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc) if r["Día #"] in dias_riego else "-", axis=1)
-    df_cal["Temp Ideal"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["temp_ideal"] + " °C" if r["Día #"] in dias_riego else "-", axis=1)
-    df_cal["Humedad Ideal"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["hr_ideal"] + " %" if r["Día #"] in dias_riego else "-", axis=1)
-    df_cal["Vol. Recomendado"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["vol_txt"] if r["Día #"] in dias_riego else "-", axis=1)
-    df_cal["pH Ideal"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["ph_in"] if r["Día #"] in dias_riego else "-", axis=1)
-    df_cal["PPM Ideal"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["ppm_in"] if r["Día #"] in dias_riego else "-", axis=1)
+    df_cal["Etapa Proyectada"] = df_cal.apply(lambda r: calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc) if r["Día #"] in DIAS_RIEGO_MAESTRA else "-", axis=1)
+    df_cal["Temp Ideal"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["temp_ideal"] + " °C" if r["Día #"] in DIAS_RIEGO_MAESTRA else "-", axis=1)
+    df_cal["Humedad Ideal"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["hr_ideal"] + " %" if r["Día #"] in DIAS_RIEGO_MAESTRA else "-", axis=1)
+    df_cal["Vol. Recomendado"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["vol_txt"] if r["Día #"] in DIAS_RIEGO_MAESTRA else "-", axis=1)
+    df_cal["pH Ideal"] = df_cal.apply(lambda r: obtener_valores_ideales_tierra(calcular_etapa(r["Fecha"], f_germ, f_pistilos_calc), l_maceta, r["Día #"], r["Compensacion"])["ph_in"] if r["Día #"] in DIAS_RIEGO_MAESTRA else "-", axis=1)
     
-    # Generar cadena de texto para el Tooltip Flotante de Nutrientes
-    def generar_tooltip_receta(row):
+    # Cálculo de PPM ajustado según intercalado
+    def calc_ppm(row):
         dia = row["Día #"]
-        if dia not in dias_riego: return ""
-        etapa_str, sem_num = obtener_info_semana(row["Fecha"], f_germ, f_pistilos_calc)
-        vol_base = obtener_volumen_base(dia) # La proyección futura usa el volumen base (sin compensación)
-        receta = obtener_receta_nutrientes(etapa_str, sem_num, vol_base)
-        
-        if receta.get("Solo Agua (Lavado de Raíces)"): return "🚿 Solo Agua (Lavado de Raíces)"
-        partes = [f"{k}: {v}" for k, v in receta.items()]
-        return "🧪 Receta: " + " | ".join(partes)
+        if dia not in DIAS_RIEGO_MAESTRA: return "-"
+        es_fert = (DIAS_RIEGO_MAESTRA.index(dia) % 2 == 0)
+        etapa = calcular_etapa(row["Fecha"], f_germ, f_pistilos_calc)
+        return obtener_valores_ideales_tierra(etapa, l_maceta, dia, row["Compensacion"], es_fert)["ppm_in"]
 
-    df_cal["Receta_str"] = df_cal.apply(generar_tooltip_receta, axis=1)
+    df_cal["PPM Ideal"] = df_cal.apply(calc_ppm, axis=1)
     
     if not df_registros.empty:
         df_registros["Fecha"] = pd.to_datetime(df_registros["Fecha"]).dt.date
-        cols_guardar = [c for c in df_registros.columns if c not in ["Etapa", "VPD Ideal", "Vol. Recomendado"]]
+        cols_guardar = [c for c in df_registros.columns if c not in ["Etapa", "Vol. Recomendado"]]
         df_completo = pd.merge(df_cal, df_registros[cols_guardar], on="Fecha", how="left")
     else:
-        columnas_extra = ["Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar"]
-        for col in columnas_extra:
-            df_cal[col] = "-"
+        for col in ["Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar"]: df_cal[col] = "-"
         df_completo = df_cal
         
     cols_ordenadas = ["Fecha", "Día #", "Semana", "Etapa Proyectada", "Temp Ideal", "Humedad Ideal", "Vol. Recomendado", "pH Ideal", "PPM Ideal", 
-                      "Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar", "Receta_str"]
+                      "Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar"]
     
-    cols_finales = [c for c in cols_ordenadas if c in df_completo.columns]
-    cols_numericas = ["Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar"]
-    for col in cols_numericas:
-        if col in df_completo.columns:
-            df_completo[col] = df_completo[col].apply(lambda x: aplicar_formato_unidades(x, col))
+    df_final = df_completo[cols_ordenadas].fillna("-")
+    for col in ["Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar"]:
+        df_final[col] = df_final[col].apply(lambda x: formatear_con_comas(x, col))
+    return df_final
+
+# --- DIBUJADO DE LA TABLA HTML CON TOOLTIPS INTEGRADOS ---
+def dibujar_tabla_html(df_maestro, l_maceta, f_germ, f_pistilos_calc):
+    html = """
+    <div style="overflow-x:auto; overflow-y:auto; height:550px; border:1px solid #31333F; border-radius:6px; margin-bottom:20px;">
+        <table style="width:100%; border-collapse:collapse; font-family:sans-serif; font-size:13px; text-align:center; color:#E6E6E6; background-color:#0E1117;">
+            <thead style="background-color:#1E222A; position:sticky; top:0; color:#FFFFFF; box-shadow:0 1px 0 #31333F; z-index:5;">
+                <tr>
+                    <th style="padding:10px; border:1px solid #31333F;">Fecha</th>
+                    <th style="padding:10px; border:1px solid #31333F;">Día #</th>
+                    <th style="padding:10px; border:1px solid #31333F;">Semana</th>
+                    <th style="padding:10px; border:1px solid #31333F;">Etapa</th>
+                    <th style="padding:10px; border:1px solid #31333F;">Temp Ideal</th>
+                    <th style="padding:10px; border:1px solid #31333F;">Humedad Ideal</th>
+                    <th style="padding:10px; border:1px solid #31333F;">Vol. Recom.</th>
+                    <th style="padding:10px; border:1px solid #31333F;">pH Ideal</th>
+                    <th style="padding:10px; border:1px solid #31333F; background-color:#262730;">PPM Ideal</th>
+                    <th style="padding:10px; border:1px solid #31333F;">Agua In</th>
+                    <th style="padding:10px; border:1px solid #31333F;">pH In</th>
+                    <th style="padding:10px; border:1px solid #31333F;">PPM In</th>
+                    <th style="padding:10px; border:1px solid #31333F;">Drenaje</th>
+                    <th style="padding:10px; border:1px solid #31333F;">pH Out</th>
+                    <th style="padding:10px; border:1px solid #31333F;">PPM Out</th>
+                    <th style="padding:10px; border:1px solid #31333F;">% Lech.</th>
+                    <th style="padding:10px; border:1px solid #31333F;">% Ámbar</th>
+                </tr>
+            </thead>
+            <tbody>
+    """
+    for _, row in df_maestro.iterrows():
+        f_obj = row["Fecha"]
+        is_today = (f_obj == date.today())
+        row_bg = "background-color: rgba(255, 215, 0, 0.12); font-weight: bold; border-top: 2px solid #FFD700; border-bottom: 2px solid #FFD700;" if is_today else ""
+        
+        html += f"<tr style='{row_bg} border-bottom:1px solid #262730;'>"
+        html += f"<td style='padding:8px; border:1px solid #262730;'>{f_obj}</td>"
+        html += f"<td style='padding:8px; border:1px solid #262730;'>{row['Día #']}</td>"
+        html += f"<td style='padding:8px; border:1px solid #262730;'>{row['Semana']}</td>"
+        html += f"<td style='padding:8px; border:1px solid #262730;'>{row['Etapa Proyectada']}</td>"
+        html += f"<td style='padding:8px; border:1px solid #262730;'>{row['Temp Ideal']}</td>"
+        html += f"<td style='padding:8px; border:1px solid #262730;'>{row['Humedad Ideal']}</td>"
+        html += f"<td style='padding:8px; border:1px solid #262730;'>{row['Vol. Recomendado']}</td>"
+        html += f"<td style='padding:8px; border:1px solid #262730;'>{row['pH Ideal']}</td>"
+        
+        # Estilo Dinámico de PPM con Tooltip Interactivo
+        ppm_val = row["PPM Ideal"]
+        dia = row["Día #"]
+        td_ppm_style = "padding:8px; border:1px solid #31333F; "
+        title_attr = ""
+        
+        if dia in DIAS_RIEGO_MAESTRA:
+            idx_riego = DIAS_RIEGO_MAESTRA.index(dia)
+            es_fert = (idx_riego % 2 == 0)
+            e_str, s_num = obtener_info_semana(f_obj, f_germ, f_pistilos_calc)
+            v_base = obtener_volumen_base(dia)
+            receta = obtener_receta_nutrientes(e_str, s_num, v_base, es_fert)
             
-    return df_completo[cols_finales].fillna("-")
+            receta_txt = " | ".join([f"{k}: {v}" for k, v in receta.items()])
+            title_attr = f'title="{receta_txt}"'
+            
+            if es_fert: td_ppm_style += "background-color: rgba(46, 204, 113, 0.25); color: #2ecc71; font-weight: bold; cursor: help;"
+            else: td_ppm_style += "background-color: rgba(52, 152, 219, 0.25); color: #3498db; font-weight: bold; cursor: help;"
+        else:
+            td_ppm_style += "background-color:#1E222A;"
 
-# --- INTERFAZ PRINCIPAL ---
-st.title("🌱 Tracker de Cultivo Predictivo (Calendario Maestro)")
+        html += f"<td style='{td_ppm_style}' {title_attr}>{ppm_val}</td>"
+        
+        # Resto de celdas de lectura manual
+        for c in ["Agua In (L)", "pH In", "PPM In", "Drenaje (L)", "pH Out", "PPM Out", "% Lechosos", "% Ámbar"]:
+            val_celda = row[c]
+            td_style = "padding:8px; border:1px solid #262730;"
+            if c == "pH In" and "pH" in str(val_celda):
+                try:
+                    num_ph = float(str(val_celda).replace(" pH", "").replace(",", "."))
+                    if 6.1 <= num_ph <= 6.5: td_style += "background-color: rgba(0, 255, 0, 0.1); color: #00ff00;"
+                    else: td_style += "background-color: rgba(255, 0, 0, 0.1); color: #ff0000;"
+                except: pass
+            html += f"<td style='{td_style}'>{val_celda}</td>"
+        html += "</tr>"
+        
+    html += "</tbody></table></div>"
+    st.markdown(html, unsafe_allow_html=True)
 
+# --- INTERFAZ GRÁFICA DE STREAMLIT ---
 config_actual = cargar_configuracion()
 
 with st.expander("⚙️ Configuración y Ficha Técnica del Cultivo", expanded=(config_actual is None)):
@@ -379,14 +400,14 @@ with st.expander("⚙️ Configuración y Ficha Técnica del Cultivo", expanded=
     
     c_f4, c_f5, c_f6 = st.columns(3)
     thc = c_f4.text_input("THC (%)", config_actual["thc"] if config_actual else "Ej: 23%")
-    sabor_aroma = c_f5.text_input("Sabor y Aromas", config_actual["sabor_aroma"] if config_actual else "Ej: Dulce, frutal y cremoso")
-    dias_flora_banco = c_f6.number_input("Días de Floración (Según banco)", min_value=30, max_value=150, value=config_actual["dias_floracion"] if config_actual else 65)
+    sabor_aroma = c_f5.text_input("Sabor y Aromas", config_actual["sabor_aroma"] if config_actual else "Ej: Dulce y Frutal")
+    dias_flora_banco = c_f6.number_input("Días de Floración", min_value=30, max_value=150, value=config_actual["dias_floracion"] if config_actual else 65)
     
     st.markdown("---")
     st.markdown("##### Entorno y Fechas")
     col1, col2, col3 = st.columns(3)
     num_macetas = col1.number_input("Cantidad de Macetas", min_value=1, value=config_actual["num_macetas"] if config_actual else 1)
-    tamanio_maceta = col2.number_input("Tamaño de Maceta (Litros)", min_value=0.5, value=config_actual["tamanio_maceta"] if config_actual else 18.0, step=0.5)
+    tamanio_maceta = col2.number_input("Capacidad Maceta (L)", min_value=0.5, value=config_actual["tamanio_maceta"] if config_actual else 18.0, step=0.5)
     fecha_germ = col3.date_input("Fecha de Germinación", config_actual["fecha_germ"] if config_actual else date.today())
     
     st.markdown("---")
@@ -395,15 +416,14 @@ with st.expander("⚙️ Configuración y Ficha Técnica del Cultivo", expanded=
     fecha_pistilos = None
     
     if dias_desde_germ >= 30 or default_pist is not None:
-        ya_florecio = st.checkbox("🌺 La planta ya mostró sus primeros pistilos (Transición a Floración)", value=(default_pist is not None))
-        if ya_florecio:
-            fecha_pistilos = st.date_input("Fecha de Primeros Pistilos", value=default_pist if default_pist else date.today())
+        ya_florecio = st.checkbox("🌺 La planta ya mostró sus primeros pistilos", value=(default_pist is not None))
+        if ya_florecio: fecha_pistilos = st.date_input("Fecha de Primeros Pistilos", value=default_pist if default_pist else date.today())
     else:
-        st.info(f"🌱 La planta se encuentra en el **Día {dias_desde_germ}**. La opción para declarar la floración aparecerá a partir del Día 30.")
-    
+        st.info(f"🌱 Crecimiento activo en Día {dias_desde_germ}. La casilla de primeros pistilos se habilitará tras el Día 30.")
+        
     if st.button("Actualizar y Guardar Configuración"):
         guardar_configuracion(nombre_cepa, num_macetas, tamanio_maceta, fecha_germ, fecha_pistilos, banco, thc, dias_flora_banco, sabor_aroma, genotipo)
-        st.success("Configuración almacenada correctamente.")
+        st.success("Configuración guardada.")
         st.rerun()
 
 if config_actual:
@@ -419,18 +439,9 @@ if config_actual:
         texto_sem_actual = f"Semana {sem_actual} (Flora)"
         
     st.markdown(f"## 🌿 {config_actual['cepa']} | Día: **{dias_totales}** | Fase: **{texto_sem_actual}**")
-    
-    txt_banco = config_actual.get('banco', '')
-    txt_gen = config_actual.get('genotipo', '')
-    txt_thc = config_actual.get('thc', '')
-    txt_sabor = config_actual.get('sabor_aroma', '')
-    
-    header_info = f"🏢 **Banco:** {txt_banco}" if txt_banco else ""
-    header_info += f" | 🧬 **Genotipo:** {txt_gen}" if txt_gen else ""
-    header_info += f" | 🔬 **THC:** {txt_thc}" if txt_thc else ""
-    header_info += f" | ⏱️ **Corte Ideal:** {config_actual['dias_floracion']} días de flora"
+    header_info = f"🏢 **Banco:** {config_actual['banco']} | 🧬 **Genotipo:** {config_actual['genotipo']} | 🔬 **THC:** {config_actual['thc']} | ⏱️ **Corte Ideal:** {config_actual['dias_floracion']} días flora"
     st.markdown(header_info)
-    if txt_sabor: st.caption(f"🍭 **Perfil de Terpenos:** {txt_sabor}")
+    st.markdown("---")
     
     nombres_macetas = [f"Maceta_{i}" for i in range(1, config_actual["num_macetas"] + 1)]
     tabs = st.tabs(nombres_macetas)
@@ -443,13 +454,14 @@ if config_actual:
             metrics_container = st.container()
             st.markdown("---")
             
+            # CONTROLADORES DE RIEGO Y FECHA ABAJO (Flujo visual natural)
             fecha_riego = st.date_input("📅 Fecha de la Lectura", date.today(), key=f"f_{idx}")
             
             if not df_registros.empty:
                 df_registros_temp = df_registros.copy()
                 df_registros_temp["Fecha"] = pd.to_datetime(df_registros_temp["Fecha"]).dt.date
                 if not df_registros_temp[df_registros_temp["Fecha"] == fecha_riego].empty:
-                    st.warning(f"⚠️ **Atención:** Ya tienes datos guardados para el {fecha_riego}. Si guardas ahora, la información se sobreescribirá.")
+                    st.warning(f"⚠️ **Atención:** Ya existen lecturas para el {fecha_riego}. Guardar sobrescribirá el historial previo.")
             
             dias_calculo = (fecha_riego - config_actual["fecha_germ"]).days
             f_pistilos_calc = config_actual["fecha_pistilos"] if config_actual["fecha_pistilos"] else config_actual["fecha_germ"] + timedelta(days=35)
@@ -458,18 +470,21 @@ if config_actual:
             etapa_actual = calcular_etapa(fecha_riego, config_actual["fecha_germ"], f_pistilos_calc)
             
             compensacion_drenaje = calcular_compensacion(df_registros, fecha_riego, config_actual["fecha_germ"])
-            ideales = obtener_valores_ideales_tierra(etapa_actual, config_actual["tamanio_maceta"], dias_calculo, compensacion_drenaje)
-            vol_default = obtener_volumen_base(dias_calculo) + compensacion_drenaje
             
+            es_dia_riego = dias_calculo in DIAS_RIEGO_MAESTRA
+            es_fert_completo = True
+            if es_dia_riego:
+                idx_riego = DIAS_RIEGO_MAESTRA.index(dias_calculo)
+                es_fert_completo = (idx_riego % 2 == 0)
+                
+            ideales = obtener_valores_ideales_tierra(etapa_actual, config_actual["tamanio_maceta"], dias_calculo, compensacion_drenaje, es_fert_completo)
+            vol_default = obtener_volumen_base(dias_calculo) + compensacion_drenaje
+                
             with metrics_container:
-                st.info("⚖️ **Regla de Oro (Peso de la Maceta):** Los volúmenes sugeridos asumen que la maceta se ha vuelto liviana. Si al levantarla aún se siente pesada, retrasa el riego 1 o 2 días.")
-                st.info(f"🌡️ **Ajuste en Controladores (Inkbird):** Configura la Temperatura a **{ideales['temp_ideal']} °C** y la Humedad a **{ideales['hr_ideal']} %**.")
-                st.warning(f"💡 **Guía de Cultivo:** {ideales['nota']}")
-                
                 if compensacion_drenaje > 0:
-                    st.error(f"⚠️ **Ajuste Automático de Drenaje:** El riego anterior no alcanzó el 10% de escurrimiento necesario. Se han sumado **{int(compensacion_drenaje*1000)} ml** para forzar el lavado de sales.")
+                    st.error(f"⚠️ **Compensación de Runoff Activa:** Sumados **{int(compensacion_drenaje*1000)} ml** para asegurar el drenaje del 10% y limpiar sales.")
                 
-                st.markdown(f"#### 🎯 Parámetros Objetivos para Tierra (**{etapa_actual}**)")
+                st.markdown(f"#### 🎯 Parámetros Objetivos para el Día (**{etapa_actual}**)")
                 m_col1, m_col3, m_col4, m_col5, m_col6 = st.columns(5)
                 m_col1.metric("Volumen Sugerido", ideales["vol_txt"])
                 m_col3.metric("pH Entrada Ideal", ideales["ph_in"])
@@ -477,33 +492,35 @@ if config_actual:
                 m_col5.metric("pH Drenaje Ref.", ideales["ph_out"])
                 m_col6.metric("PPM Drenaje Ref.", ideales["ppm_out"])
                 
-                st.markdown("#### 🧪 Receta de Nutrientes (Mezcla Exacta)")
-                receta_calculada = obtener_receta_nutrientes(etapa_str, semana_num, vol_default)
-                
-                if receta_calculada.get("Solo Agua (Lavado de Raíces)"):
-                    st.success("🚿 **Fase Final:** Solo aplicar agua ajustada en pH para el lavado de raíces.")
+                st.markdown("#### 🧪 Dosificación en Regadera (Día Actual)")
+                if not es_fert_completo:
+                    st.info("🟦 **Riego Intercalado:** Solo aplicar Agua Base con Cal-Mag para descanso e hidratación.")
                 else:
-                    st.info(f"Para preparar exactamente **{vol_default:.2f} Litros**, agrega a tu agua:")
+                    st.success("🟩 **Riego Nutricional:** Incorporar la tabla completa de fertilizantes.")
+                    
+                receta_calculada = obtener_receta_nutrientes(etapa_str, semana_num, vol_default, es_fert_completo)
+                if receta_calculada.get("Solo Agua (Lavado de Raíces)"):
+                    st.success("🚿 **Flush Activo:** Solo agua pura regulada.")
+                else:
                     receta_str = " | ".join([f"**{k}:** {v}" for k, v in receta_calculada.items()])
-                    st.success(f"💧 **Fórmula a Inyectar:** {receta_str}")
+                    st.markdown(f"💧 **Fórmula para {vol_default:.2f} L:** {receta_str}")
 
             with st.form(f"form_{maceta_id}"):
                 c_in1, c_in2, c_in3 = st.columns(3)
-                
-                vol_in = c_in1.number_input(f"Volumen de Agua In (L)", min_value=0.0, value=vol_default, step=0.05, format="%.2f", key=f"vin_{idx}")
-                ph_in = c_in2.number_input(f"pH Entrada In (pH)", min_value=0.0, max_value=14.0, value=6.3, step=0.1, format="%.1f", key=f"phin_{idx}")
-                ppm_in = c_in3.number_input(f"PPM Entrada In (PPM)", min_value=0, step=10, key=f"ppmin_{idx}")
+                vol_in = c_in1.number_input("Volumen de Agua In (L)", min_value=0.0, value=vol_default, step=0.05, format="%.2f", key=f"vin_{idx}")
+                ph_in = c_in2.number_input("pH Entrada In (pH)", min_value=0.0, max_value=14.0, value=6.3, step=0.1, format="%.1f", key=f"phin_{idx}")
+                ppm_in = c_in3.number_input("PPM Entrada In (PPM)", min_value=0, step=10, key=f"ppmin_{idx}")
                 
                 hubo_drenaje = st.checkbox("¿Registrar parámetros de Drenaje (Runoff)?", value=False, key=f"dren_{idx}")
                 vol_out, ph_out, ppm_out = "-", "-", "-"
                 if hubo_drenaje:
                     c_out1, c_out2, c_out3 = st.columns(3)
                     vol_out = c_out1.number_input("Volumen Drenado Out (L)", min_value=0.0, step=0.01, format="%.2f", key=f"vout_{idx}")
-                    ph_out = c_out2.number_input(f"pH Drenaje Out (pH)", min_value=0.0, max_value=14.0, value=6.4, step=0.1, format="%.1f", key=f"phout_{idx}")
-                    ppm_out = c_out3.number_input(f"PPM Drenaje Out (PPM)", min_value=0, step=10, key=f"ppmout_{idx}")
+                    ph_out = c_out2.number_input("pH Drenaje Out (pH)", min_value=0.0, max_value=14.0, value=6.4, step=0.1, format="%.1f", key=f"phout_{idx}")
+                    ppm_out = c_out3.number_input("PPM Drenaje Out (PPM)", min_value=0, step=10, key=f"ppmout_{idx}")
                 
                 if dias_calculo > 85:
-                    st.write("🔬 **Evaluación de Maduración (Tricomas):**")
+                    st.write("🔬 **Fase Final - Maduración (Tricomas):**")
                     c_tri1, c_tri2 = st.columns(2)
                     tric_lech = c_tri1.number_input("Tricomas Lechosos (%)", min_value=0, max_value=100, value=0, step=5, key=f"lech_{idx}")
                     tric_amb = c_tri2.number_input("Tricomas Ámbar (%)", min_value=0, max_value=100, value=0, step=5, key=f"amb_{idx}")
@@ -518,40 +535,27 @@ if config_actual:
                         "lechosos": tric_lech, "ambar": tric_amb
                     }
                     insertar_o_actualizar_riego(registro)
-                    st.success("Datos registrados/actualizados exitosamente.")
+                    st.success("Historial guardado exitosamente.")
                     st.rerun()
 
             st.markdown("---")
-            st.markdown("### 📅 Calendario Completo del Ciclo")
-            
-            df_calendario = generar_calendario_maestro(config_actual["fecha_germ"], config_actual["fecha_pistilos"], df_registros, config_actual["tamanio_maceta"], config_actual["dias_floracion"])
-            
-            # --- CONSTRUCCIÓN DE TOOLTIPS VISUALES PARA LA TABLA ---
-            tooltips_df = pd.DataFrame("", index=df_calendario.index, columns=df_calendario.columns)
-            tooltips_df["PPM Ideal"] = df_calendario["Receta_str"]
-            
-            df_display = df_calendario.drop(columns=["Receta_str"])
-            tooltips_df = tooltips_df.drop(columns=["Receta_str"])
-            
-            def resaltar_fila_actual(row):
-                if row["Fecha"] == date.today():
-                    return ['background-color: rgba(255, 215, 0, 0.25); font-weight: bold; border-top: 2px solid #FFD700; border-bottom: 2px solid #FFD700; color: #FFD700;'] * len(row)
-                return [''] * len(row)
+            # --- INSTRUCCIONES AMBIENTALES Y REGLAS ---
+            st.info("⚖️ **Regla de Oro (Peso de la Maceta):** Los volúmenes sugeridos asumen que la maceta se ha vuelto liviana. Si al levantarla aún se siente pesada, retrasa el riego 1 o 2 días.")
+            st.info(f"🌡️ **Ajuste en Controladores (Inkbird):** Configura la Temperatura a **{ideales['temp_ideal']} °C** y la Humedad Relativa a **{ideales['hr_ideal']} %**.")
+            st.warning(f"💡 **Guía de Manejo:** {ideales['nota']}")
 
-            df_styled = df_display.style.apply(resaltar_fila_actual, axis=1) \
-                                        .map(lambda x: colorear_estado(x, "pH In"), subset=["pH In"]) \
-                                        .map(lambda x: colorear_estado(x, "% Lechosos"), subset=["% Lechosos"]) \
-                                        .map(lambda x: colorear_estado(x, "PPM Ideal"), subset=["PPM Ideal"]) \
-                                        .set_tooltips(tooltips_df)
+            st.markdown("### 📅 Calendario Completo del Ciclo")
+            st.caption("🟩 Fondo Verde en PPM: Riego de Fertilizante Completo | 🟦 Fondo Azul en PPM: Riego de descanso (Agua + Cal-Mag) | Pasa el mouse sobre el valor para ver la mezcla.")
             
-            st.dataframe(df_styled, use_container_width=True, height=600)
+            df_calendario = generar_dataframe_maestro(config_actual["fecha_germ"], config_actual["fecha_pistilos"], df_registros, config_actual["tamanio_maceta"], config_actual["dias_floracion"])
             
-            st.caption("ℹ️ *Las celdas de 'PPM Ideal' iluminadas en azul indican días de fertilización. Pasa el cursor sobre ellas para ver la receta en mililitros.*")
+            # Renderizado robusto a través del visor HTML nativo
+            dibujar_tabla_html(df_calendario, config_actual["tamanio_maceta"], config_actual["fecha_germ"], f_pistilos_calc)
             
             st.markdown("#### 📥 Exportar Datos")
             buffer = io.BytesIO()
             with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
-                df_display.to_excel(writer, index=False, sheet_name=f'Historial_{maceta_id}')
+                df_calendario.to_excel(writer, index=False, sheet_name=f'Historial_{maceta_id}')
             
             st.download_button(
                 label=f"Descargar Calendario de {maceta_id} a Excel (.xlsx)",
